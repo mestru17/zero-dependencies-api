@@ -13,7 +13,7 @@ trait Context<T> {
 
 impl<T, E: Display> Context<T> for Result<T, E> {
     fn context(self, context: &str) -> Result<T, String> {
-        self.map_err(|e| format!("{}: {}", context, e))
+        self.map_err(|error| format!("{}: {}", context, error))
     }
 }
 
@@ -21,10 +21,10 @@ impl<T, E: Display> Context<T> for Result<T, E> {
 fn handle_stream(mut stream: TcpStream) -> Result<(), String> {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+        .expect("set read timeout on tcp stream");
     stream
         .set_write_timeout(Some(Duration::from_secs(5)))
-        .unwrap();
+        .expect("set write timeout on tcp stream");
 
     const CAPACITY: usize = 1024;
     let mut lines = BufReader::with_capacity(CAPACITY, &stream)
@@ -84,30 +84,27 @@ fn handle_stream(mut stream: TcpStream) -> Result<(), String> {
 }
 
 fn main() {
-    let listener = TcpListener::bind("127.0.0.1:8080").expect("bind tcp listener to address");
-    eprintln!("bound tcp listener to address");
-
     let (sender, receiver) = mpsc::channel::<TcpStream>();
     let receiver = Arc::new(Mutex::new(receiver));
     for _ in 0..8 {
         let receiver = receiver.clone();
         thread::spawn(move || loop {
-            // TODO: unwrap()?
-            let stream = receiver.lock().unwrap().recv().unwrap();
-            handle_stream(stream)
-                .context("handle stream")
-                .unwrap_or_else(|e| eprintln!("{}", e));
+            let stream = receiver
+                .lock()
+                .expect("acquire tcp stream receiver mutex")
+                .recv()
+                .expect("receive tcp stream");
+
+            if let Err(error) = handle_stream(stream).context("handle stream") {
+                eprintln!("{}", error);
+            }
         });
     }
 
-    for stream in listener.incoming() {
+    for stream in TcpListener::bind("127.0.0.1:8080").unwrap().incoming() {
         match stream.context("accept connection from tcp listener") {
-            Err(error) => {
-                eprintln!("{}", error);
-                continue;
-            }
-            // TODO: unwrap()?
-            Ok(stream) => sender.send(stream).unwrap(),
+            Err(error) => eprintln!("{}", error),
+            Ok(stream) => sender.send(stream).expect("send tcp stream"),
         };
     }
 }
